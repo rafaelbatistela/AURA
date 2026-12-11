@@ -29,6 +29,10 @@ A versão anterior guardava um histórico único sem criptografia. Ao criar a pr
 
 Se a pesquisa web estiver ligada, a pergunta é enviada ao DuckDuckGo; fontes retornadas são mostradas abaixo da resposta. Desligue a pesquisa para manter perguntas fora do serviço de busca.
 
+## Acesso a arquivos
+
+Na aba **Arquivos**, autorize uma pasta para listar e ler arquivos de texto UTF-8 de até 1 MB. Você pode compartilhar um arquivo selecionado com o modelo local ou editar e salvar com confirmação. Ao substituir um arquivo existente, a AURA guarda uma cópia em data/file_backups. O acesso à pasta vale durante a sessão e pode ser revogado.
+
 ## Guardar modelos no disco D:
 
 O Ollama foi instalado antes da definição da variável `OLLAMA_MODELS`, então a instalação que já está rodando pode continuar usando o caminho padrão. Para mudar o armazenamento de modelos:
