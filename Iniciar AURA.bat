@@ -8,9 +8,6 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-python aura.py
-if errorlevel 1 (
-  echo.
-  echo Nao foi possivel iniciar. Instale Python 3 ou confira a conexao com o Ollama.
-  pause
-)
+start "" /D "%~dp0" pythonw.exe aura.py
+timeout /t 2 /nobreak >nul
+start "" "http://127.0.0.1:8765"

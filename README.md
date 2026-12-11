@@ -6,7 +6,7 @@ Assistente local em português, com chat no navegador, personalidade editável, 
 
 1. Abra o Ollama e confirme que o modelo está instalado (`ollama list`).
 2. Dê dois cliques em **Iniciar AURA.bat**. É necessário Python 3 no Windows.
-3. Abra [http://127.0.0.1:8765](http://127.0.0.1:8765) no navegador.
+3. O inicializador abre a interface no navegador e mantém o servidor local sem abrir uma janela de terminal.
 
 O servidor aceita conexões apenas do próprio computador. Na primeira abertura, crie uma conta com usuário, e-mail e senha (mínimo de 10 caracteres). Cada pessoa pode criar a própria conta e terá chats separados. As conversas são cifradas com AES-GCM; a senha protege a chave do cofre, e uma chave de recuperação local permite redefinir a senha por e-mail sem perder os chats. A senha não é armazenada. As sessões terminam quando você sai ou fecha o servidor.
 
