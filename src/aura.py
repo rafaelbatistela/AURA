@@ -11,6 +11,8 @@ import re
 import secrets
 import shutil
 import smtplib
+import socket
+import sys
 import threading
 import time
 from datetime import date, datetime
@@ -25,11 +27,13 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from calendar_integrations import CalendarError, begin_oauth, list_events, oauth_status, provider_configured, refresh_token, save_event
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
+WEB = ROOT / "web"
 DATA = ROOT / "data"
 USERS_FILE = DATA / "users.json"
 VAULT_DIR = DATA / "vaults"
 RECOVERY_KEY_FILE = DATA / "recovery.key"
+AURA_BUILD = "AURA_LOCAL_BUILD_2026_12_11_R3"
 
 
 def load_local_env():
@@ -47,11 +51,28 @@ def load_local_env():
 
 load_local_env()
 OLLAMA = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+try:
+    APP_PORT = int(os.environ.get("AURA_PORT", "8765"))
+except ValueError:
+    APP_PORT = 8765
+if not 1 <= APP_PORT <= 65535:
+    APP_PORT = 8765
 DEFAULT_PROMPT = "Você é AURA, uma assistente pessoal em português. Seja cordial, clara e objetiva. Admita quando não souber algo. Use os resultados de pesquisa fornecidos como fontes e diferencie fatos de suposições."
 LOCK = threading.RLock()
 SESSIONS: dict[str, dict] = {}
 LOGIN_ATTEMPTS: dict[str, list[float]] = {}
 ITERATIONS = 600_000
+
+
+def console_print(*args, **kwargs):
+    """Write diagnostics only when an attached Windows console is usable."""
+    try:
+        if sys.stdout is None:
+            return False
+        print(*args, **kwargs)
+        return True
+    except (AttributeError, OSError, ValueError):
+        return False
 
 
 def read_users():
@@ -118,11 +139,20 @@ def send_reset_email(email: str, token: str):
     password = os.environ.get("AURA_SMTP_PASSWORD", "")
     sender = os.environ.get("AURA_SMTP_FROM", user).strip()
     port = int(os.environ.get("AURA_SMTP_PORT", "587"))
-    base_url = os.environ.get("AURA_PUBLIC_URL", "http://127.0.0.1:8765/").rstrip("/")
+    base_url = os.environ.get("AURA_PUBLIC_URL", "").strip()
+    if not base_url:
+        base_url = f"http://127.0.0.1:{APP_PORT}"
+    else:
+        parsed_base = urllib.parse.urlsplit(base_url)
+        if parsed_base.hostname in ("127.0.0.1", "localhost"):
+            base_url = urllib.parse.urlunsplit((parsed_base.scheme, f"{parsed_base.hostname}:{APP_PORT}", parsed_base.path.rstrip("/"), "", ""))
+        else:
+            base_url = base_url.rstrip("/")
     link = base_url + "/?reset=" + urllib.parse.quote(token)
     if not host or not sender or not user or not password:
         if os.environ.get("AURA_RESET_MODE", "").strip().casefold() == "console":
-            print("\n[AURA] Link de redefinição local (válido por 20 minutos):\n" + link + "\n", flush=True)
+            if not console_print("\n[AURA] Link de redefinição local (válido por 20 minutos):\n" + link + "\n", flush=True):
+                raise RuntimeError("O modo console exige iniciar a AURA pelo terminal, não pelo atalho.")
             return "console"
         raise RuntimeError("O envio de e-mail ainda não foi configurado.")
     msg = EmailMessage()
@@ -261,7 +291,8 @@ def search_web(query: str):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        print("[AURA] " + fmt % args)
+        # A detached pythonw process may inherit a closed console stream.
+        return
 
     def send_json(self, value, status=200):
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
@@ -336,6 +367,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/health":
+            self.send_json({"service": "AURA", "build": AURA_BUILD, "port": APP_PORT})
+            return
         if self.path == "/api/auth/status":
             _, session = self.session()
             self.send_json({"configured": bool(read_users()), "authenticated": bool(session), "username": session["username"] if session else None, "email_required": bool(session and session.get("email_required"))})
@@ -425,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         page_path = urllib.parse.urlsplit(self.path).path
         if page_path in ("/", "/manual", "/manual.html"):
-            page_file = ROOT / ("manual.html" if page_path != "/" else "index.html")
+            page_file = WEB / ("manual.html" if page_path != "/" else "index.html")
             try:
                 body = page_file.read_bytes()
             except OSError:
@@ -440,6 +474,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         self.send_error(404)
+
 
     def do_POST(self):
         try:
@@ -558,7 +593,7 @@ class Handler(BaseHTTPRequestHandler):
                         if "não foi configurado" in str(exc):
                             self.send_json({"error": "O envio de e-mail não está configurado nesta instalação."}, 503)
                         else:
-                            print(f"[AURA] não foi possível enviar e-mail de recuperação: {exc}")
+                            console_print(f"[AURA] não foi possível enviar e-mail de recuperação: {exc}")
                             self.send_json({"error": "Não consegui enviar o e-mail. Confira a configuração SMTP."}, 502)
                         return
                 message = "Se o e-mail estiver cadastrado, confira o terminal da AURA para o link local de recuperação." if os.environ.get("AURA_RESET_MODE", "").strip().casefold() == "console" else "Se o e-mail estiver cadastrado, enviaremos um link de recuperação."
@@ -825,7 +860,7 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         sources = search_web(message)
                     except Exception as exc:
-                        print(f"[AURA] pesquisa indisponível: {exc}")
+                        console_print(f"[AURA] pesquisa indisponível: {exc}")
                 prompt = cfg.get("system_prompt", DEFAULT_PROMPT)
                 model_message = message
                 calendar_prompt_context = ""
@@ -890,7 +925,46 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, 500)
 
 
+class LocalThreadingHTTPServer(ThreadingHTTPServer):
+    # Multiple Windows sockets may otherwise share 127.0.0.1:8765, causing
+    # requests to land on stale AURA processes with different code.
+    allow_reuse_address = False
+    allow_reuse_port = False
+
+    def server_bind(self):
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 if __name__ == "__main__":
     DATA.mkdir(exist_ok=True)
-    print("AURA aberta em http://127.0.0.1:8765  (Ctrl+C para encerrar)")
-    ThreadingHTTPServer(("127.0.0.1", 8765), Handler).serve_forever()
+    server = None
+    last_error = None
+    for port in range(APP_PORT, min(APP_PORT + 30, 65536)):
+        try:
+            server = LocalThreadingHTTPServer(("127.0.0.1", port), Handler)
+            APP_PORT = port
+            break
+        except OSError as exc:
+            last_error = exc
+    if server is None:
+        message = f"Não encontrei uma porta livre entre {APP_PORT} e {min(APP_PORT + 29, 65535)}: {last_error}"
+        (DATA / "aura_startup.log").write_text(message, encoding="utf-8")
+        raise OSError(message)
+    port_file = DATA / "aura.port"
+    try:
+        port_file.write_text(str(APP_PORT), encoding="ascii")
+        (DATA / "aura_startup.log").unlink(missing_ok=True)
+        console_print(f"AURA aberta em http://127.0.0.1:{APP_PORT}  (Ctrl+C para encerrar)", flush=True)
+        server.serve_forever()
+    except Exception as exc:
+        (DATA / "aura_startup.log").write_text(str(exc), encoding="utf-8")
+        raise
+    finally:
+        server.server_close()
+        try:
+            if port_file.read_text(encoding="ascii").strip() == str(APP_PORT):
+                port_file.unlink()
+        except OSError:
+            pass
