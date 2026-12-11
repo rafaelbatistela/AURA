@@ -8,7 +8,11 @@ Assistente local em português, com chat no navegador, personalidade editável, 
 2. Dê dois cliques em **Iniciar AURA.bat**. É necessário Python 3 no Windows.
 3. Abra [http://127.0.0.1:8765](http://127.0.0.1:8765) no navegador.
 
-O servidor aceita conexões apenas do próprio computador. As conversas e preferências são gravadas em `data\history.json` e `data\settings.json`. Se a pesquisa web estiver ligada, a pergunta é enviada ao DuckDuckGo; fontes retornadas são mostradas abaixo da resposta. Desligue a pesquisa para manter perguntas fora do serviço de busca.
+O servidor aceita conexões apenas do próprio computador. Na primeira abertura, crie uma conta com usuário e senha (mínimo de 10 caracteres). Depois, cada pessoa pode criar a própria conta nesse computador e terá chats separados. A senha não é armazenada: ela deriva uma chave que cifra o cofre de conversas e preferências de cada conta com AES-GCM. Sem a senha, o cofre não pode ser aberto; se ela for esquecida, os dados daquela conta não poderão ser recuperados. As sessões terminam quando você sai ou fecha o servidor.
+
+As contas ficam em `data\users.json` (salt e verificador cifrado); os dados de cada usuário ficam cifrados em `data\vaults`. A versão anterior guardava um histórico único sem criptografia: ao criar a primeira conta, a AURA tenta migrá-lo para o cofre dessa conta e apagar os arquivos antigos. Faça um backup da pasta `data` antes da primeira atualização caso queira preservar uma cópia.
+
+Se a pesquisa web estiver ligada, a pergunta é enviada ao DuckDuckGo; fontes retornadas são mostradas abaixo da resposta. Desligue a pesquisa para manter perguntas fora do serviço de busca.
 
 ## Guardar modelos no disco D:
 
@@ -27,4 +31,4 @@ Isso afeta downloads futuros. Para mover um modelo já baixado, configure primei
 
 ## Personalização
 
-Edite o campo **Como a AURA deve agir** na interface e salve. O seletor mostra os modelos instalados no Ollama. O histórico e as preferências são arquivos JSON em `data`.
+Edite o campo **Como a AURA deve agir** na interface e salve. O seletor mostra os modelos instalados no Ollama. A dependência de criptografia é instalada pelo inicializador na primeira execução.
