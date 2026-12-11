@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import html
 import json
 import os
 import re
 import secrets
+import smtplib
 import threading
 import time
+from email.message import EmailMessage
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +26,23 @@ ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 USERS_FILE = DATA / "users.json"
 VAULT_DIR = DATA / "vaults"
+RECOVERY_KEY_FILE = DATA / "recovery.key"
+
+
+def load_local_env():
+    try:
+        for line in (ROOT / ".env").read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            value = value.strip().strip("\"'")
+            os.environ.setdefault(name.strip(), value)
+    except OSError:
+        pass
+
+
+load_local_env()
 OLLAMA = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 DEFAULT_PROMPT = "Você é AURA, uma assistente pessoal em português. Seja cordial, clara e objetiva. Admita quando não souber algo. Use os resultados de pesquisa fornecidos como fontes e diferencie fatos de suposições."
 LOCK = threading.RLock()
@@ -47,6 +67,70 @@ def write_users(users):
 
 def derive_key(password: str, salt: bytes) -> bytes:
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, ITERATIONS, dklen=32)
+
+
+def get_recovery_key(create=True):
+    try:
+        key = base64.b64decode(RECOVERY_KEY_FILE.read_text(encoding="ascii"), validate=True)
+        if len(key) == 32:
+            return key
+    except (OSError, ValueError):
+        pass
+    if not create:
+        raise ValueError("A chave local de recuperação não está disponível.")
+    key = secrets.token_bytes(32)
+    DATA.mkdir(exist_ok=True)
+    RECOVERY_KEY_FILE.write_text(base64.b64encode(key).decode("ascii"), encoding="ascii")
+    return key
+
+
+def wrap_secret(key: bytes, secret: bytes, aad: bytes) -> str:
+    nonce = secrets.token_bytes(12)
+    return base64.b64encode(nonce + AESGCM(key).encrypt(nonce, secret, aad)).decode("ascii")
+
+
+def unwrap_secret(key: bytes, wrapped: str, aad: bytes) -> bytes:
+    raw = base64.b64decode(wrapped, validate=True)
+    return AESGCM(key).decrypt(raw[:12], raw[12:], aad)
+
+
+def valid_email(value: str) -> bool:
+    return len(value) <= 320 and bool(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value))
+
+
+def email_in_use(users, email, except_user=None):
+    normalized = email.strip().casefold()
+    return any(name != except_user and record.get("email", "").casefold() == normalized for name, record in users.items())
+
+
+def send_reset_email(email: str, token: str):
+    host = os.environ.get("AURA_SMTP_HOST", "").strip()
+    user = os.environ.get("AURA_SMTP_USER", "").strip()
+    password = os.environ.get("AURA_SMTP_PASSWORD", "")
+    sender = os.environ.get("AURA_SMTP_FROM", user).strip()
+    port = int(os.environ.get("AURA_SMTP_PORT", "587"))
+    if not host or not sender or not user or not password:
+        raise RuntimeError("O envio de e-mail ainda não foi configurado.")
+    base_url = os.environ.get("AURA_PUBLIC_URL", "http://127.0.0.1:8765/").rstrip("/")
+    link = base_url + "/?reset=" + urllib.parse.quote(token)
+    msg = EmailMessage()
+    msg["Subject"] = "Redefinição de senha da AURA"
+    msg["From"] = sender
+    msg["To"] = email
+    msg.set_content("Foi solicitada uma redefinição da senha da sua conta AURA.\n\n"
+                    f"Abra este link no computador onde a AURA está instalada (válido por 20 minutos):\n{link}\n\n"
+                    "Se você não solicitou esta alteração, ignore esta mensagem.")
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=15) as smtp:
+            smtp.login(user, password)
+            smtp.send_message(msg)
+    else:
+        with smtplib.SMTP(host, port, timeout=15) as smtp:
+            smtp.ehlo()
+            smtp.starttls()
+            smtp.ehlo()
+            smtp.login(user, password)
+            smtp.send_message(msg)
 
 
 def encrypt(key: bytes, value) -> str:
@@ -176,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/auth/status":
             _, session = self.session()
-            self.send_json({"configured": bool(read_users()), "authenticated": bool(session), "username": session["username"] if session else None})
+            self.send_json({"configured": bool(read_users()), "authenticated": bool(session), "username": session["username"] if session else None, "email_required": bool(session and session.get("email_required"))})
             return
         if self.path == "/api/state":
             _, session = self.session()
@@ -187,11 +271,11 @@ class Handler(BaseHTTPRequestHandler):
                 vault = load_vault(session["username"], session["key"])
             try:
                 models = ollama("/api/tags").get("models", [])
-                self.send_json({**vault, "models": [m["name"] for m in models], "ollama": True, "username": session["username"]})
+                self.send_json({**vault, "models": [m["name"] for m in models], "ollama": True, "username": session["username"], "email_required": session.get("email_required", False)})
             except Exception as exc:
-                self.send_json({**vault, "models": [], "ollama": False, "error": str(exc), "username": session["username"]})
+                self.send_json({**vault, "models": [], "ollama": False, "error": str(exc), "username": session["username"], "email_required": session.get("email_required", False)})
             return
-        if self.path == "/":
+        if urllib.parse.urlsplit(self.path).path == "/":
             body = (ROOT / "index.html").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -220,8 +304,15 @@ class Handler(BaseHTTPRequestHandler):
                     registering = self.path.endswith("register")
                     username = str(data.get("username", "")).strip().lower()
                     password = str(data.get("password", ""))
+                    email = str(data.get("email", "")).strip().casefold()
                     if not re.fullmatch(r"[a-z0-9_.-]{3,32}", username) or len(password) < 10 or len(password) > 1024:
                         self.send_json({"error": "Use um usuário de 3 a 32 caracteres e uma senha de 10 a 1024 caracteres."}, 400)
+                        return
+                    if registering and not valid_email(email):
+                        self.send_json({"error": "Informe um e-mail válido para recuperação da conta."}, 400)
+                        return
+                    if registering and email_in_use(users, email):
+                        self.send_json({"error": "Esse e-mail já está associado a outra conta."}, 409)
                         return
                     if not registering and not users:
                         self.send_json({"error": "Crie primeiro a conta principal."}, 409)
@@ -234,8 +325,10 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     if registering:
                         salt = secrets.token_bytes(16)
-                        key = derive_key(password, salt)
-                        users[username] = {"salt": base64.b64encode(salt).decode(), "check": encrypt(key, {"check": "AURA account key v1"})}
+                        password_key = derive_key(password, salt)
+                        key = secrets.token_bytes(32)
+                        recovery_key = get_recovery_key()
+                        users[username] = {"version": 2, "email": email, "salt": base64.b64encode(salt).decode(), "password_wrap": wrap_secret(password_key, key, b"AURA-password-v2"), "recovery_wrap": wrap_secret(recovery_key, key, b"AURA-recovery-v2:" + username.encode())}
                         write_users(users)
                         if len(users) == 1:
                             migrate_legacy_data(username, key)
@@ -243,15 +336,108 @@ class Handler(BaseHTTPRequestHandler):
                             save_vault(username, key, default_vault())
                     else:
                         record = users[username]
-                        key = derive_key(password, base64.b64decode(record["salt"]))
                         try:
-                            if decrypt(key, record["check"]).get("check") != "AURA account key v1":
-                                raise ValueError()
+                            password_key = derive_key(password, base64.b64decode(record["salt"]))
+                            if record.get("version") == 2:
+                                key = unwrap_secret(password_key, record["password_wrap"], b"AURA-password-v2")
+                                recovery_key = get_recovery_key()
+                                try:
+                                    unwrap_secret(recovery_key, record["recovery_wrap"], b"AURA-recovery-v2:" + username.encode())
+                                except Exception:
+                                    record["recovery_wrap"] = wrap_secret(recovery_key, key, b"AURA-recovery-v2:" + username.encode())
+                                    write_users(users)
+                            else:
+                                if decrypt(password_key, record["check"]).get("check") != "AURA account key v1":
+                                    raise ValueError()
+                                old_vault = load_vault(username, password_key)
+                                key = secrets.token_bytes(32)
+                                recovery_key = get_recovery_key()
+                                salt = secrets.token_bytes(16)
+                                password_key = derive_key(password, salt)
+                                record.clear()
+                                record.update({"version": 2, "email": "", "salt": base64.b64encode(salt).decode(), "password_wrap": wrap_secret(password_key, key, b"AURA-password-v2"), "recovery_wrap": wrap_secret(recovery_key, key, b"AURA-recovery-v2:" + username.encode())})
+                                write_users(users)
+                                save_vault(username, key, old_vault)
                         except Exception:
                             self.send_json({"error": "Usuário ou senha incorretos."}, 401)
                             return
                     token = secrets.token_urlsafe(32)
-                    SESSIONS[token] = {"username": username, "key": key, "expires": now + 12 * 3600}
+                    SESSIONS[token] = {"username": username, "key": key, "expires": now + 12 * 3600, "email_required": not bool(users[username].get("email"))}
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.set_session_cookie(token)
+                self.end_headers()
+                self.wfile.write(json.dumps({"ok": True, "username": username, "email_required": SESSIONS[token]["email_required"]}).encode())
+                return
+            if self.path == "/api/auth/forgot":
+                email = str(data.get("email", "")).strip().casefold()
+                now = time.time()
+                with LOCK:
+                    ip = self.client_address[0]
+                    attempts = [t for t in LOGIN_ATTEMPTS.get(ip, []) if now - t < 300]
+                    if len(attempts) >= 10:
+                        self.send_json({"error": "Muitas tentativas. Aguarde alguns minutos."}, 429)
+                        return
+                    attempts.append(now)
+                    LOGIN_ATTEMPTS[ip] = attempts
+                    users = read_users()
+                    account = next(((name, record) for name, record in users.items() if record.get("email", "").casefold() == email and email), None)
+                    if account:
+                        username, record = account
+                        reset_token = secrets.token_urlsafe(32)
+                        record["reset_hash"] = hashlib.sha256(reset_token.encode()).hexdigest()
+                        record["reset_expires"] = int(now + 1200)
+                        write_users(users)
+                    else:
+                        reset_token = ""
+                if reset_token:
+                    try:
+                        send_reset_email(email, reset_token)
+                    except Exception as exc:
+                        with LOCK:
+                            users = read_users()
+                            record = users.get(username, {})
+                            record.pop("reset_hash", None)
+                            record.pop("reset_expires", None)
+                            write_users(users)
+                        if "não foi configurado" in str(exc):
+                            self.send_json({"error": "O envio de e-mail não está configurado nesta instalação."}, 503)
+                        else:
+                            print(f"[AURA] não foi possível enviar e-mail de recuperação: {exc}")
+                            self.send_json({"error": "Não consegui enviar o e-mail. Confira a configuração SMTP."}, 502)
+                        return
+                self.send_json({"ok": True, "message": "Se o e-mail estiver cadastrado, enviaremos um link de recuperação."})
+                return
+            if self.path == "/api/auth/reset":
+                reset_token = str(data.get("token", ""))
+                new_password = str(data.get("password", ""))
+                if len(new_password) < 10 or len(new_password) > 1024:
+                    self.send_json({"error": "A nova senha precisa ter entre 10 e 1024 caracteres."}, 400)
+                    return
+                supplied_hash = hashlib.sha256(reset_token.encode()).hexdigest()
+                with LOCK:
+                    users = read_users()
+                    match = next(((name, record) for name, record in users.items() if hmac.compare_digest(record.get("reset_hash", ""), supplied_hash) and record.get("reset_expires", 0) >= time.time()), None)
+                    if not match:
+                        self.send_json({"error": "Link inválido ou expirado. Solicite outro e-mail."}, 400)
+                        return
+                    username, record = match
+                    try:
+                        recovery_key = get_recovery_key(create=False)
+                        key = unwrap_secret(recovery_key, record["recovery_wrap"], b"AURA-recovery-v2:" + username.encode())
+                    except Exception:
+                        self.send_json({"error": "A chave de recuperação local não está disponível; não posso redefinir sem arriscar seus chats."}, 500)
+                        return
+                    salt = secrets.token_bytes(16)
+                    password_key = derive_key(new_password, salt)
+                    record["salt"] = base64.b64encode(salt).decode()
+                    record["password_wrap"] = wrap_secret(password_key, key, b"AURA-password-v2")
+                    record.pop("reset_hash", None)
+                    record.pop("reset_expires", None)
+                    write_users(users)
+                    token = secrets.token_urlsafe(32)
+                    SESSIONS[token] = {"username": username, "key": key, "expires": time.time() + 12 * 3600, "email_required": False}
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
@@ -273,6 +459,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Entre na sua conta."}, 401)
                 return
             username, key = session["username"], session["key"]
+            if self.path == "/api/auth/email":
+                email = str(data.get("email", "")).strip().casefold()
+                if not valid_email(email):
+                    self.send_json({"error": "Informe um e-mail válido."}, 400)
+                    return
+                with LOCK:
+                    users = read_users()
+                    if email_in_use(users, email, except_user=username):
+                        self.send_json({"error": "Esse e-mail já está associado a outra conta."}, 409)
+                        return
+                    users[username]["email"] = email
+                    write_users(users)
+                    session["email_required"] = False
+                self.send_json({"ok": True})
+                return
             with LOCK:
                 vault = load_vault(username, key)
                 if self.path == "/api/settings":

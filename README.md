@@ -8,9 +8,24 @@ Assistente local em português, com chat no navegador, personalidade editável, 
 2. Dê dois cliques em **Iniciar AURA.bat**. É necessário Python 3 no Windows.
 3. Abra [http://127.0.0.1:8765](http://127.0.0.1:8765) no navegador.
 
-O servidor aceita conexões apenas do próprio computador. Na primeira abertura, crie uma conta com usuário e senha (mínimo de 10 caracteres). Depois, cada pessoa pode criar a própria conta nesse computador e terá chats separados. A senha não é armazenada: ela deriva uma chave que cifra o cofre de conversas e preferências de cada conta com AES-GCM. Sem a senha, o cofre não pode ser aberto; se ela for esquecida, os dados daquela conta não poderão ser recuperados. As sessões terminam quando você sai ou fecha o servidor.
+O servidor aceita conexões apenas do próprio computador. Na primeira abertura, crie uma conta com usuário, e-mail e senha (mínimo de 10 caracteres). Cada pessoa pode criar a própria conta e terá chats separados. As conversas são cifradas com AES-GCM; a senha protege a chave do cofre, e uma chave de recuperação local permite redefinir a senha por e-mail sem perder os chats. A senha não é armazenada. As sessões terminam quando você sai ou fecha o servidor.
 
-As contas ficam em `data\users.json` (salt e verificador cifrado); os dados de cada usuário ficam cifrados em `data\vaults`. A versão anterior guardava um histórico único sem criptografia: ao criar a primeira conta, a AURA tenta migrá-lo para o cofre dessa conta e apagar os arquivos antigos. Faça um backup da pasta `data` antes da primeira atualização caso queira preservar uma cópia.
+O arquivo `data\recovery.key` é necessário para redefinir senhas e manter os chats. Faça backup da pasta `data` inteira e guarde-o em local protegido; sem essa chave, a recuperação por e-mail não consegue abrir os cofres. Quem tiver acesso aos arquivos locais da AURA também poderá usar essa chave para recuperar os cofres. A senha de cada conta ainda protege o cofre quando os arquivos são copiados sem a chave local. O e-mail e os dados de autenticação ficam em `data\users.json`; o conteúdo dos chats permanece cifrado em `data\vaults`. A AURA não envia e-mails até você configurar SMTP.
+
+Para ativar a recuperação por e-mail, crie um arquivo `.env` na pasta do projeto (ele já está excluído do Git) e preencha com os dados SMTP do seu provedor:
+
+```text
+AURA_SMTP_HOST=smtp.seu-provedor.com
+AURA_SMTP_PORT=587
+AURA_SMTP_USER=seu-email@exemplo.com
+AURA_SMTP_PASSWORD=senha-de-aplicativo-do-provedor
+AURA_SMTP_FROM=seu-email@exemplo.com
+AURA_PUBLIC_URL=http://127.0.0.1:8765
+```
+
+Use a senha de aplicativo recomendada pelo provedor, quando disponível. A porta 587 usa STARTTLS; a porta 465 usa TLS direto. Reinicie a AURA após configurar. O link expira em 20 minutos e deve ser aberto no computador onde a AURA está rodando.
+
+A versão anterior guardava um histórico único sem criptografia. Ao criar a primeira conta, a AURA tenta migrá-lo para o cofre dessa conta e apagar os arquivos antigos. Faça backup da pasta `data` antes da primeira atualização caso queira preservar uma cópia. Contas antigas recebem a solicitação de e-mail de recuperação no próximo login.
 
 Se a pesquisa web estiver ligada, a pergunta é enviada ao DuckDuckGo; fontes retornadas são mostradas abaixo da resposta. Desligue a pesquisa para manter perguntas fora do serviço de busca.
 
