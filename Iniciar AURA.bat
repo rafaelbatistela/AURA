@@ -47,7 +47,7 @@ if exist data\aura.port (
   set /p AURA_PORT=<data\aura.port
   echo(!AURA_PORT!| findstr /r "^[0-9][0-9]*$" >nul
   if not errorlevel 1 (
-    curl.exe -fsS --connect-timeout 1 --max-time 2 "http://127.0.0.1:!AURA_PORT!/api/health" 2>nul | findstr /c:"AURA_LOCAL_BUILD_2026_12_11_R3" >nul
+    curl.exe -fsS --connect-timeout 1 --max-time 2 "http://127.0.0.1:!AURA_PORT!/api/health" 2>nul | findstr /c:"AURA_LOCAL_BUILD_2026_12_11_R4" >nul
     if not errorlevel 1 (
       start "" "http://127.0.0.1:!AURA_PORT!/"
       exit /b 0

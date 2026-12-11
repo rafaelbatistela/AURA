@@ -17,6 +17,7 @@ import threading
 import time
 from datetime import date, datetime
 from email.message import EmailMessage
+from html.parser import HTMLParser
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,7 +34,7 @@ DATA = ROOT / "data"
 USERS_FILE = DATA / "users.json"
 VAULT_DIR = DATA / "vaults"
 RECOVERY_KEY_FILE = DATA / "recovery.key"
-AURA_BUILD = "AURA_LOCAL_BUILD_2026_12_11_R3"
+AURA_BUILD = "AURA_LOCAL_BUILD_2026_12_11_R4"
 
 
 def load_local_env():
@@ -237,8 +238,58 @@ def save_vault(username: str, key: bytes, vault):
 def ollama(path: str, payload=None):
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(OLLAMA + path, data=data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=180) as response:
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=180) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", "replace")
+        try:
+            detail = json.loads(raw).get("error", raw)
+        except (json.JSONDecodeError, AttributeError):
+            detail = raw
+        detail = str(detail).strip() or exc.reason
+        model = str(payload.get("model", "")).strip() if isinstance(payload, dict) else ""
+        if exc.code == 404 and model and "not found" in detail.casefold():
+            raise RuntimeError(f"O modelo '{model}' não está instalado no Ollama. Instale com: ollama pull {model}") from exc
+        raise RuntimeError(f"O Ollama respondeu HTTP {exc.code}: {detail}") from exc
+
+
+class DuckDuckGoParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.results = []
+        self.current = None
+        self.in_title = False
+        self.in_snippet = False
+        self.title_parts = []
+        self.snippet_parts = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = attrs.get("class", "").split()
+        if tag == "a" and "result-link" in classes:
+            self.current = {"url": attrs.get("href", ""), "title": ""}
+            self.title_parts = []
+            self.in_title = True
+        elif tag == "td" and "result-snippet" in classes and self.current:
+            self.snippet_parts = []
+            self.in_snippet = True
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.in_title:
+            self.in_title = False
+            self.current["title"] = " ".join("".join(self.title_parts).split())
+        elif tag == "td" and self.in_snippet:
+            self.in_snippet = False
+            self.current["snippet"] = " ".join("".join(self.snippet_parts).split())
+            self.results.append(self.current)
+            self.current = None
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title_parts.append(data)
+        elif self.in_snippet:
+            self.snippet_parts.append(data)
 
 
 def prepare_calendar_event(message: str, model: str):
@@ -270,21 +321,27 @@ def prepare_calendar_event(message: str, model: str):
 
 
 def search_web(query: str):
-    url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
+    url = "https://lite.duckduckgo.com/lite/?" + urllib.parse.urlencode({"q": query})
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 AURA/1.0"})
     with urllib.request.urlopen(req, timeout=12) as response:
         page = response.read().decode("utf-8", "replace")
     results = []
-    pattern = re.compile(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>.*?<a[^>]+class="result__snippet"[^>]*>(.*?)</a>', re.S)
-    for match in pattern.finditer(page):
-        link = html.unescape(match.group(1))
-        title = html.unescape(re.sub(r"<.*?>", "", match.group(2))).strip()
-        snippet = html.unescape(re.sub(r"<.*?>", "", match.group(3))).strip()
+    parser = DuckDuckGoParser()
+    parser.feed(page)
+    for result in parser.results:
+        link = html.unescape(result.get("url", ""))
         if link.startswith("//"):
             link = "https:" + link
-        if link and title:
+        parsed_link = urllib.parse.urlsplit(link)
+        redirect_url = urllib.parse.parse_qs(parsed_link.query).get("uddg", [])
+        if parsed_link.path == "/l/" and redirect_url:
+            link = redirect_url[0]
+            parsed_link = urllib.parse.urlsplit(link)
+        title = result.get("title", "")
+        snippet = result.get("snippet", "")
+        if parsed_link.scheme in ("http", "https") and title:
             results.append({"title": title, "url": link, "snippet": snippet})
-        if len(results) == 5:
+        if len(results) >= 5:
             break
     return results
 

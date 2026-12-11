@@ -8,6 +8,8 @@ Assistente local em português, com chat no navegador, personalidade editável, 
 2. Dê dois cliques em **Iniciar AURA.bat**. É necessário Python 3 no Windows.
 3. O inicializador abre a interface no navegador e mantém o servidor local sem abrir uma janela de terminal.
 
+Se a conversa informar que o modelo não está instalado, abra o Terminal do Windows e execute `ollama pull qwen2.5:1.5b`. Esse é o modelo padrão da AURA quando nenhum outro está instalado. O download tem cerca de 986 MB e vai para a pasta configurada em `OLLAMA_MODELS`.
+
 O servidor aceita conexões apenas do próprio computador. Na primeira abertura, crie uma conta com usuário, e-mail e senha (mínimo de 10 caracteres). Cada pessoa pode criar a própria conta e terá chats separados. As conversas são cifradas com AES-GCM; a senha protege a chave do cofre, e uma chave de recuperação local permite redefinir a senha por e-mail sem perder os chats. A senha não é armazenada. As sessões terminam quando você sai ou fecha o servidor.
 
 ## Organização dos arquivos
