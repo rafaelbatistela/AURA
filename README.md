@@ -47,3 +47,7 @@ Isso afeta downloads futuros. Para mover um modelo já baixado, configure primei
 ## Personalização
 
 Edite o campo **Como a AURA deve agir** na interface e salve. O seletor mostra os modelos instalados no Ollama. A dependência de criptografia é instalada pelo inicializador na primeira execução.
+
+### Recuperação local de senha para testes
+
+Se não quiser configurar SMTP, adicione `AURA_RESET_MODE=console` ao `.env` e reinicie a AURA. Ao usar **Esqueci a senha**, um link temporário será exibido no terminal local onde o servidor está rodando. Ele expira em 20 minutos; não compartilhe o link.

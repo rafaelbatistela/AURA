@@ -109,10 +109,13 @@ def send_reset_email(email: str, token: str):
     password = os.environ.get("AURA_SMTP_PASSWORD", "")
     sender = os.environ.get("AURA_SMTP_FROM", user).strip()
     port = int(os.environ.get("AURA_SMTP_PORT", "587"))
-    if not host or not sender or not user or not password:
-        raise RuntimeError("O envio de e-mail ainda não foi configurado.")
     base_url = os.environ.get("AURA_PUBLIC_URL", "http://127.0.0.1:8765/").rstrip("/")
     link = base_url + "/?reset=" + urllib.parse.quote(token)
+    if not host or not sender or not user or not password:
+        if os.environ.get("AURA_RESET_MODE", "").strip().casefold() == "console":
+            print("\n[AURA] Link de redefinição local (válido por 20 minutos):\n" + link + "\n", flush=True)
+            return "console"
+        raise RuntimeError("O envio de e-mail ainda não foi configurado.")
     msg = EmailMessage()
     msg["Subject"] = "Redefinição de senha da AURA"
     msg["From"] = sender
@@ -407,7 +410,8 @@ class Handler(BaseHTTPRequestHandler):
                             print(f"[AURA] não foi possível enviar e-mail de recuperação: {exc}")
                             self.send_json({"error": "Não consegui enviar o e-mail. Confira a configuração SMTP."}, 502)
                         return
-                self.send_json({"ok": True, "message": "Se o e-mail estiver cadastrado, enviaremos um link de recuperação."})
+                message = "Se o e-mail estiver cadastrado, confira o terminal da AURA para o link local de recuperação." if os.environ.get("AURA_RESET_MODE", "").strip().casefold() == "console" else "Se o e-mail estiver cadastrado, enviaremos um link de recuperação."
+                self.send_json({"ok": True, "message": message})
                 return
             if self.path == "/api/auth/reset":
                 reset_token = str(data.get("token", ""))
