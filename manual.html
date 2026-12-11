@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Manual da AURA</title>
+  <style>
+    :root{color-scheme:dark;--bg:#101512;--panel:#171e1a;--line:#2c3931;--text:#f1f4ef;--muted:#a2afa5;--accent:#b5e3bd}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 70% -10%,#23342a 0,transparent 45%),var(--bg);color:var(--text);font:16px/1.7 "Segoe UI",system-ui,sans-serif}
+    main{width:min(820px,calc(100% - 32px));margin:48px auto 80px}header{padding-bottom:24px;border-bottom:1px solid var(--line)}h1{font-size:34px;margin:0}header p{margin:7px 0 18px;color:var(--muted)}a{color:var(--accent)}.back{display:inline-block;text-decoration:none;border:1px solid var(--line);border-radius:10px;padding:8px 12px}section{padding:18px 0;border-bottom:1px solid var(--line)}h2{font-size:21px;margin:0 0 8px}p{margin:8px 0}li{margin:5px 0}.note{padding:12px 15px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--muted)}code{color:var(--accent)}
+  </style>
+</head>
+<body><main>
+  <header><h1>✦ Manual da AURA</h1><p>Um guia rápido para configurar e usar sua assistente local.</p><a class="back" href="/">← Voltar para a AURA</a></header>
+  <section><h2>O que é a AURA?</h2><p>A AURA é uma assistente que roda no seu computador. Ela usa o Ollama para gerar respostas e pode pesquisar na web quando essa opção está ligada. Conversas, regras e preferências ficam no cofre cifrado da sua conta neste computador.</p></section>
+  <section><h2>Personalizar a aparência</h2><ol><li>Abra a aba <strong>Personalização</strong>.</li><li>Em <strong>Esquema de cores</strong>, escolha Escuro, Claro ou Personalizado.</li><li>Escolha uma cor de destaque no seletor.</li><li>Pressione <strong>Salvar preferências</strong> para guardar a escolha na sua conta.</li></ol><p>O tema Personalizado usa o esquema escuro com a cor de destaque escolhida.</p></section>
+  <section><h2>Ensinar como a AURA deve agir</h2><p>Em <strong>Regras: como a AURA deve agir</strong>, escreva instruções curtas, uma por linha. Elas descrevem o estilo de resposta e são incluídas nas novas respostas.</p><ul><li>“Responda em português e use frases curtas.”</li><li>“Explique assuntos técnicos com exemplos simples.”</li><li>“Se não tiver certeza, diga que não sabe.”</li></ul><p>Os botões de sugestão acrescentam exemplos ao campo; você pode editar ou apagar cada linha.</p></section>
+  <section><h2>O que a AURA deve lembrar</h2><p>Guarde preferências que ajudem em outras conversas, como seus gostos, interesses ou formato de resposta preferido. Use uma informação por linha. A lista é sua: edite ou remova itens quando quiser.</p><p class="note">Exemplos: “Gosto de respostas diretas.” “Não gosto de coentro.” “Estou aprendendo programação em Python.”</p></section>
+  <section><h2>Salvar e usar as preferências</h2><p>Depois de alterar qualquer opção, pressione <strong>Salvar preferências</strong>. As novas regras e memórias passam a orientar as respostas seguintes. Se você trocar o modelo, escolha um modelo instalado no Ollama.</p></section>
+  <section><h2>Pesquisa na internet</h2><p>Ative <strong>Pesquisar na internet automaticamente</strong> se quiser que a AURA consulte DuckDuckGo ao responder. A pergunta é enviada ao serviço de busca; quando a pesquisa está desligada, a AURA responde usando o modelo local e o contexto da conversa.</p></section>
+  <section><h2>Iniciar e encerrar</h2><p>Abra o Ollama e depois dê dois cliques em <strong>Iniciar AURA.bat</strong>. A interface abrirá no navegador. Para encerrar a AURA, feche o processo local pelo Gerenciador de Tarefas do Windows.</p><p>Se a página não abrir, confira se o Ollama está funcionando e abra <code>http://127.0.0.1:8765</code>.</p></section>
+</main></body></html>

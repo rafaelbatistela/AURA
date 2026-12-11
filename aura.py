@@ -152,7 +152,7 @@ def vault_path(username: str) -> Path:
 
 
 def default_vault():
-    return {"settings": {"system_prompt": DEFAULT_PROMPT, "model": "qwen2.5:1.5b", "web_search": True}, "memories": [], "conversations": [], "active_id": None}
+    return {"settings": {"system_prompt": DEFAULT_PROMPT, "model": "qwen2.5:1.5b", "web_search": True, "theme": "escuro", "accent_color": "#b5e3bd"}, "memories": [], "conversations": [], "active_id": None}
 
 
 def migrate_legacy_data(username: str, key: bytes):
@@ -278,8 +278,14 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.send_json({**vault, "models": [], "ollama": False, "error": str(exc), "username": session["username"], "email_required": session.get("email_required", False)})
             return
-        if urllib.parse.urlsplit(self.path).path == "/":
-            body = (ROOT / "index.html").read_bytes()
+        page_path = urllib.parse.urlsplit(self.path).path
+        if page_path in ("/", "/manual", "/manual.html"):
+            page_file = ROOT / ("manual.html" if page_path != "/" else "index.html")
+            try:
+                body = page_file.read_bytes()
+            except OSError:
+                self.send_error(404)
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -481,7 +487,15 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 vault = load_vault(username, key)
                 if self.path == "/api/settings":
-                    vault["settings"] = {"system_prompt": str(data.get("system_prompt", DEFAULT_PROMPT))[:12000], "model": str(data.get("model", "qwen2.5:1.5b"))[:160], "web_search": bool(data.get("web_search", True))}
+                    theme = str(data.get("theme", vault.get("settings", {}).get("theme", "escuro")))
+                    if theme not in ("escuro", "claro", "personalizado"):
+                        self.send_json({"error": "Escolha um tema válido."}, 400)
+                        return
+                    accent_color = str(data.get("accent_color", vault.get("settings", {}).get("accent_color", "#b5e3bd")))
+                    if not re.fullmatch(r"#[0-9a-fA-F]{6}", accent_color):
+                        self.send_json({"error": "Escolha uma cor válida no seletor."}, 400)
+                        return
+                    vault["settings"] = {"system_prompt": str(data.get("system_prompt", DEFAULT_PROMPT))[:12000], "model": str(data.get("model", "qwen2.5:1.5b"))[:160], "web_search": bool(data.get("web_search", True)), "theme": theme, "accent_color": accent_color.lower()}
                     memories = data.get("memories", vault.get("memories", []))
                     if not isinstance(memories, list):
                         self.send_json({"error": "As memórias precisam ser uma lista."}, 400)

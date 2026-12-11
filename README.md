@@ -46,7 +46,7 @@ Isso afeta downloads futuros. Para mover um modelo já baixado, configure primei
 
 ## Personalização
 
-Edite o campo **Como a AURA deve agir** na interface e salve. O seletor mostra os modelos instalados no Ollama. A dependência de criptografia é instalada pelo inicializador na primeira execução.
+Na aba **Personalização**, escolha o tema e a cor de destaque, ajuste as regras de comportamento e guarde preferências na memória da AURA. As sugestões rápidas ajudam a preencher as regras. As configurações são salvas no cofre cifrado da conta. Abra **Manual da AURA** nessa aba para ver as instruções de uso. O seletor mostra os modelos instalados no Ollama. A dependência de criptografia é instalada pelo inicializador na primeira execução.
 
 ### Recuperação local de senha para testes
 
