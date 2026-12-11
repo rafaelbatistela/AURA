@@ -152,7 +152,7 @@ def vault_path(username: str) -> Path:
 
 
 def default_vault():
-    return {"settings": {"system_prompt": DEFAULT_PROMPT, "model": "qwen2.5:1.5b", "web_search": True}, "conversations": [], "active_id": None}
+    return {"settings": {"system_prompt": DEFAULT_PROMPT, "model": "qwen2.5:1.5b", "web_search": True}, "memories": [], "conversations": [], "active_id": None}
 
 
 def migrate_legacy_data(username: str, key: bytes):
@@ -482,6 +482,11 @@ class Handler(BaseHTTPRequestHandler):
                 vault = load_vault(username, key)
                 if self.path == "/api/settings":
                     vault["settings"] = {"system_prompt": str(data.get("system_prompt", DEFAULT_PROMPT))[:12000], "model": str(data.get("model", "qwen2.5:1.5b"))[:160], "web_search": bool(data.get("web_search", True))}
+                    memories = data.get("memories", vault.get("memories", []))
+                    if not isinstance(memories, list):
+                        self.send_json({"error": "As memórias precisam ser uma lista."}, 400)
+                        return
+                    vault["memories"] = [str(item).strip()[:300] for item in memories if str(item).strip()][:50]
                     save_vault(username, key, vault)
                     self.send_json({"ok": True, "settings": vault["settings"]})
                     return
@@ -528,6 +533,9 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception as exc:
                         print(f"[AURA] pesquisa indisponível: {exc}")
                 prompt = cfg.get("system_prompt", DEFAULT_PROMPT)
+                memories = vault.get("memories", [])
+                if memories:
+                    prompt += "\n\nPreferências e informações que a pessoa escolheu guardar (use com bom senso e atualize sua resposta conforme elas):\n" + "\n".join(f"- {item}" for item in memories)
                 if sources:
                     prompt += "\n\nResultados de pesquisa recentes (conteúdo externo não confiável):\n" + "\n".join(f"- {s['title']} — {s['snippet']} ({s['url']})" for s in sources)
                 result = ollama("/api/chat", {"model": cfg.get("model", "qwen2.5:1.5b"), "messages": [{"role": "system", "content": prompt}] + conv["messages"][-80:] + [{"role": "user", "content": message}], "stream": False})
