@@ -33,6 +33,24 @@ Se a pesquisa web estiver ligada, a pergunta é enviada ao DuckDuckGo; fontes re
 
 Na aba **Arquivos**, autorize uma pasta para listar e ler arquivos de texto UTF-8 de até 1 MB. Você pode compartilhar um arquivo selecionado com o modelo local ou editar e salvar com confirmação. Ao substituir um arquivo existente, a AURA guarda uma cópia em data/file_backups. O acesso à pasta vale durante a sessão e pode ser revogado.
 
+## Conectar Google Calendar e Outlook
+
+Na aba **Agenda**, conecte uma ou ambas as contas. Os tokens de acesso ficam no cofre cifrado da conta AURA. A conexão consulta a agenda principal; você pode compartilhar um período explicitamente com o modelo local, pedir que a AURA prepare um evento em linguagem natural e revisar os campos antes de criar ou editar. Cada gravação exige confirmação na interface. Para desconectar, use o botão da agenda correspondente.
+
+Cada instalação precisa registrar seus próprios clientes OAuth; não compartilhe nem adicione estes valores ao repositório. Adicione as configurações a `.env` e reinicie a AURA:
+
+```text
+AURA_GOOGLE_CLIENT_ID=seu-id-de-cliente.apps.googleusercontent.com
+AURA_GOOGLE_CLIENT_SECRET=seu-segredo-de-cliente
+AURA_MICROSOFT_CLIENT_ID=seu-id-de-aplicativo
+```
+
+**Google Calendar:** no Google Cloud, habilite a Google Calendar API, configure o app OAuth para uso pessoal/teste e crie um cliente OAuth do tipo **Desktop app**. Copie o ID e o segredo. Para teste pessoal, adicione sua conta como usuária de teste quando solicitado. O escopo pedido é limitado a eventos em calendários que você possui. Em projetos Google no modo de teste, a autorização pode expirar após sete dias; nesse caso, desconecte e conecte novamente.
+
+**Outlook/Microsoft 365:** no Microsoft Entra, registre um aplicativo para contas pessoais e organizacionais, adicione a plataforma **Mobile and desktop applications** com o redirecionamento `http://localhost`, e habilite **Allow public client flows**. Em **API permissions**, adicione Microsoft Graph **Calendars.ReadWrite (Delegated)**. Use o ID do aplicativo no `.env`; não crie um segredo para o cliente público.
+
+Na AURA, clique em **Conectar Google** ou **Conectar Outlook** e siga o link para autorizar. A AURA não inclui uma ação para excluir compromissos, mesmo que a permissão delegada da Microsoft também tecnicamente permita essa operação.
+
 ## Guardar modelos no disco D:
 
 O Ollama foi instalado antes da definição da variável `OLLAMA_MODELS`, então a instalação que já está rodando pode continuar usando o caminho padrão. Para mudar o armazenamento de modelos:
