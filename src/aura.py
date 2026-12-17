@@ -15,7 +15,7 @@ import socket
 import sys
 import threading
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from html.parser import HTMLParser
 import urllib.error
@@ -26,7 +26,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from calendar_integrations import CalendarError, begin_oauth, list_events, oauth_status, provider_configured, refresh_token, save_event
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -34,7 +33,7 @@ DATA = ROOT / "data"
 USERS_FILE = DATA / "users.json"
 VAULT_DIR = DATA / "vaults"
 RECOVERY_KEY_FILE = DATA / "recovery.key"
-AURA_BUILD = "AURA_LOCAL_BUILD_2026_12_11_R4"
+AURA_BUILD = "AURA_LOCAL_BUILD_2026_12_17_R7"
 
 
 def load_local_env():
@@ -123,25 +122,20 @@ def valid_email(value: str) -> bool:
     return len(value) <= 320 and bool(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value))
 
 
-def calendar_error_message(error):
-    if "invalid_grant" in str(error).casefold():
-        return "A autorização expirou ou foi revogada. Conecte a agenda novamente."
-    return str(error)
-
-
 def email_in_use(users, email, except_user=None):
     normalized = email.strip().casefold()
     return any(name != except_user and record.get("email", "").casefold() == normalized for name, record in users.items())
 
 
 def send_reset_email(email: str, token: str):
+    local_mode = os.environ.get("AURA_RESET_MODE", "").strip().casefold() == "console"
     host = os.environ.get("AURA_SMTP_HOST", "").strip()
     user = os.environ.get("AURA_SMTP_USER", "").strip()
     password = os.environ.get("AURA_SMTP_PASSWORD", "")
     sender = os.environ.get("AURA_SMTP_FROM", user).strip()
     port = int(os.environ.get("AURA_SMTP_PORT", "587"))
-    base_url = os.environ.get("AURA_PUBLIC_URL", "").strip()
-    if not base_url:
+    base_url = "" if local_mode else os.environ.get("AURA_PUBLIC_URL", "").strip()
+    if local_mode or not base_url:
         base_url = f"http://127.0.0.1:{APP_PORT}"
     else:
         parsed_base = urllib.parse.urlsplit(base_url)
@@ -150,11 +144,9 @@ def send_reset_email(email: str, token: str):
         else:
             base_url = base_url.rstrip("/")
     link = base_url + "/?reset=" + urllib.parse.quote(token)
+    if local_mode:
+        return link
     if not host or not sender or not user or not password:
-        if os.environ.get("AURA_RESET_MODE", "").strip().casefold() == "console":
-            if not console_print("\n[AURA] Link de redefinição local (válido por 20 minutos):\n" + link + "\n", flush=True):
-                raise RuntimeError("O modo console exige iniciar a AURA pelo terminal, não pelo atalho.")
-            return "console"
         raise RuntimeError("O envio de e-mail ainda não foi configurado.")
     msg = EmailMessage()
     msg["Subject"] = "Redefinição de senha da AURA"
@@ -192,7 +184,7 @@ def vault_path(username: str) -> Path:
 
 
 def default_vault():
-    return {"settings": {"system_prompt": DEFAULT_PROMPT, "model": "qwen2.5:1.5b", "web_search": True, "theme": "escuro", "accent_color": "#b5e3bd"}, "memories": [], "conversations": [], "active_id": None, "calendar": {}}
+    return {"settings": {"system_prompt": DEFAULT_PROMPT, "model": "qwen2.5:1.5b", "web_search": True, "theme": "escuro", "accent_color": "#b5e3bd"}, "memories": [], "conversations": [], "active_id": None, "calendar": {}, "calendar_events": []}
 
 
 def migrate_legacy_data(username: str, key: bytes):
@@ -292,7 +284,74 @@ class DuckDuckGoParser(HTMLParser):
             self.snippet_parts.append(data)
 
 
+CALENDAR_DATE_PATTERN = re.compile(r"(?<!\d)(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{1,2}-\d{1,2})(?!\d)")
+CALENDAR_TIME_PATTERN = re.compile(
+    r"(?<![\d/])(?P<hour>\d{1,2})(?:(?::(?P<minutes>\d{2}))|h(?P<hminutes>\d{2})?)?"
+    r"\s*(?:horas?|h)?\s*(?P<period>da\s+manh[aã]|de\s+manh[aã]|pela\s+manh[aã]|"
+    r"da\s+tarde|de\s+tarde|[àa]\s+tarde|da\s+noite|de\s+noite)?",
+    re.IGNORECASE,
+)
+
+
+def parse_explicit_calendar_event(message: str):
+    """Extract a title and unambiguous numeric dates/times without relying on the LLM."""
+    title_match = re.search(r"t[ií]tulo\s*[:=]\s*([^;\n,]+)", message, re.IGNORECASE)
+    title = title_match.group(1).strip(" .")[:300] if title_match else ""
+    dates = []
+    for match in CALENDAR_DATE_PATTERN.finditer(message):
+        value = match.group(0)
+        try:
+            if re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2}", value):
+                year, month, day = (int(part) for part in value.split("-"))
+            else:
+                day, month, year = (int(part) for part in re.split(r"[/-]", value))
+                if year < 100:
+                    year += 2000
+            dates.append(date(year, month, day))
+        except ValueError:
+            continue
+    time_text = CALENDAR_DATE_PATTERN.sub(" ", message)
+    times = []
+    for match in CALENDAR_TIME_PATTERN.finditer(time_text):
+        token = match.group(0).casefold()
+        before = time_text[:match.start()]
+        explicit_marker = re.search(r"\b(?:às|as|a|hora|horas)\s*$", before, re.IGNORECASE)
+        has_time_format = ":" in token or "h" in token or "hora" in token or match.group("period")
+        if not has_time_format and not explicit_marker:
+            continue
+        hour = int(match.group("hour"))
+        minute = int(match.group("minutes") or match.group("hminutes") or 0)
+        period = (match.group("period") or "").casefold()
+        if hour > 23 or minute > 59:
+            continue
+        if "tarde" in period and hour < 12:
+            hour += 12
+        elif "noite" in period:
+            hour = 0 if hour == 12 else hour + 12 if hour < 12 else hour
+        elif "manh" in period and hour == 12:
+            hour = 0
+        times.append((hour, minute))
+    if not title or not dates or not times:
+        return None
+    start_day = dates[0]
+    start_time = times[0]
+    start_dt = datetime.combine(start_day, datetime.min.time()).replace(hour=start_time[0], minute=start_time[1])
+    if len(times) > 1:
+        end_day = dates[1] if len(dates) > 1 else start_day
+        end_time = times[1]
+        end_dt = datetime.combine(end_day, datetime.min.time()).replace(hour=end_time[0], minute=end_time[1])
+    else:
+        end_dt = start_dt + timedelta(hours=1)
+    if end_dt <= start_dt:
+        return None
+    return {"ready": True, "event": {"title": title, "start": start_dt.isoformat(timespec="minutes"),
+                                      "end": end_dt.isoformat(timespec="minutes"), "description": ""}}
+
+
 def prepare_calendar_event(message: str, model: str):
+    explicit = parse_explicit_calendar_event(message)
+    if explicit:
+        return explicit
     now = datetime.now().astimezone().isoformat(timespec="minutes")
     prompt = ("Extraia um único compromisso da solicitação da pessoa. Use o horário local do computador; agora é " + now + ". "
               "Responda somente em JSON com as chaves ready (boolean), title, start, end, description e question. "
@@ -405,20 +464,6 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Esse caminho fica fora da pasta autorizada.")
         return base, candidate
 
-    def store_calendar_token(self, username, key, provider, token):
-        with LOCK:
-            vault = load_vault(username, key)
-            vault.setdefault("calendar", {})[provider] = token
-            save_vault(username, key, vault)
-
-    def clear_calendar_token_if_revoked(self, username, key, provider, error):
-        if "invalid_grant" not in str(error).casefold():
-            return
-        with LOCK:
-            vault = load_vault(username, key)
-            vault.setdefault("calendar", {}).pop(provider, None)
-            save_vault(username, key, vault)
-
     def set_session_cookie(self, token):
         self.send_header("Set-Cookie", f"aura_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200")
 
@@ -438,31 +483,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with LOCK:
                 vault = load_vault(session["username"], session["key"])
-            public_vault = {k: v for k, v in vault.items() if k != "calendar"}
+            public_vault = {k: v for k, v in vault.items() if k not in ("calendar", "calendar_events")}
             try:
                 models = ollama("/api/tags").get("models", [])
                 self.send_json({**public_vault, "models": [m["name"] for m in models], "ollama": True, "username": session["username"], "email_required": session.get("email_required", False)})
             except Exception as exc:
                 self.send_json({**public_vault, "models": [], "ollama": False, "error": str(exc), "username": session["username"], "email_required": session.get("email_required", False)})
-            return
-        if parsed.path == "/api/calendar/status":
-            _, session = self.session()
-            if not session:
-                self.send_json({"error": "Entre na sua conta."}, 401)
-                return
-            with LOCK:
-                vault = load_vault(session["username"], session["key"])
-            states = {}
-            flow_states = session.setdefault("calendar_oauth", {})
-            for provider in ("google", "microsoft"):
-                state = flow_states.get(provider, "")
-                flow = oauth_status(state) if state else {"status": "idle", "error": ""}
-                if flow["status"] in ("connected", "error"):
-                    flow_states.pop(provider, None)
-                states[provider] = {"configured": provider_configured(provider),
-                                    "connected": bool(vault.get("calendar", {}).get(provider, {}).get("refresh_token")),
-                                    "status": flow["status"], "error": flow["error"]}
-            self.send_json({"providers": states})
             return
         if parsed.path == "/api/calendar/events":
             _, session = self.session()
@@ -470,26 +496,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Entre na sua conta."}, 401)
                 return
             query = urllib.parse.parse_qs(parsed.query)
-            provider = query.get("provider", [""])[0]
             try:
-                if provider not in ("google", "microsoft"):
-                    raise ValueError("Escolha Google Calendar ou Outlook.")
                 date_from = date.fromisoformat(query.get("from", [""])[0])
                 date_to = date.fromisoformat(query.get("to", [""])[0])
-                if date_to < date_from or (date_to - date_from).days > 60:
-                    raise ValueError("O período precisa ser de até 60 dias.")
+                if date_to < date_from or (date_to - date_from).days > 62:
+                    raise ValueError("O período precisa ter até 62 dias.")
                 with LOCK:
                     vault = load_vault(session["username"], session["key"])
-                    token_data = vault.get("calendar", {}).get(provider)
-                if not token_data:
-                    raise ValueError("Conecte essa agenda antes de consultar os compromissos.")
-                events, updated_token = list_events(provider, token_data, date_from.isoformat(), date_to.isoformat())
-                if updated_token != token_data:
-                    self.store_calendar_token(session["username"], session["key"], provider, updated_token)
-                self.send_json({"events": events, "provider": provider})
-            except CalendarError as exc:
-                self.clear_calendar_token_if_revoked(session["username"], session["key"], provider, exc)
-                self.send_json({"error": calendar_error_message(exc)}, 502)
+                    events = vault.setdefault("calendar_events", [])
+                visible = [event for event in events if date_from <= date.fromisoformat(event.get("start", "")[:10]) <= date_to]
+                visible.sort(key=lambda event: event.get("start", ""))
+                self.send_json({"events": visible})
             except (ValueError, OSError) as exc:
                 self.send_json({"error": str(exc)}, 400)
             return
@@ -637,9 +654,10 @@ class Handler(BaseHTTPRequestHandler):
                         write_users(users)
                     else:
                         reset_token = ""
+                local_reset_link = ""
                 if reset_token:
                     try:
-                        send_reset_email(email, reset_token)
+                        local_reset_link = send_reset_email(email, reset_token) or ""
                     except Exception as exc:
                         with LOCK:
                             users = read_users()
@@ -653,8 +671,13 @@ class Handler(BaseHTTPRequestHandler):
                             console_print(f"[AURA] não foi possível enviar e-mail de recuperação: {exc}")
                             self.send_json({"error": "Não consegui enviar o e-mail. Confira a configuração SMTP."}, 502)
                         return
-                message = "Se o e-mail estiver cadastrado, confira o terminal da AURA para o link local de recuperação." if os.environ.get("AURA_RESET_MODE", "").strip().casefold() == "console" else "Se o e-mail estiver cadastrado, enviaremos um link de recuperação."
-                self.send_json({"ok": True, "message": message})
+                local_mode = os.environ.get("AURA_RESET_MODE", "").strip().casefold() == "console"
+                message = ("Se a conta estiver cadastrada, abra o link local abaixo. Ele expira em 20 minutos."
+                           if local_mode else "Se o e-mail estiver cadastrado, enviaremos um link de recuperação.")
+                response = {"ok": True, "message": message}
+                if local_reset_link:
+                    response["reset_url"] = local_reset_link
+                self.send_json(response)
                 return
             if self.path == "/api/auth/reset":
                 reset_token = str(data.get("token", ""))
@@ -760,48 +783,13 @@ class Handler(BaseHTTPRequestHandler):
                 session.pop("file_root", None)
                 self.send_json({"ok": True})
                 return
-            if self.path == "/api/calendar/connect":
-                provider = str(data.get("provider", ""))
-                try:
-                    if provider not in ("google", "microsoft"):
-                        raise ValueError("Escolha Google Calendar ou Outlook.")
-                    if not provider_configured(provider):
-                        raise ValueError("Falta configurar o ID OAuth desta agenda no arquivo .env.")
-                    client_id = os.environ.get("AURA_GOOGLE_CLIENT_ID", "") if provider == "google" else os.environ.get("AURA_MICROSOFT_CLIENT_ID", "")
-                    def save_connected_calendar(calendar_token):
-                        with LOCK:
-                            active = SESSIONS.get(token)
-                            if not active or active.get("username") != username:
-                                raise CalendarError("A sessão da AURA terminou; conecte a agenda novamente.")
-                            self.store_calendar_token(username, key, provider, calendar_token)
-                    flow = begin_oauth(provider, token, client_id, save_connected_calendar)
-                    session.setdefault("calendar_oauth", {})[provider] = flow["state"]
-                    self.send_json({"authorization_url": flow["authorization_url"], "provider": provider})
-                except (CalendarError, ValueError) as exc:
-                    self.send_json({"error": str(exc)}, 400)
-                return
-            if self.path == "/api/calendar/disconnect":
-                provider = str(data.get("provider", ""))
-                if provider not in ("google", "microsoft"):
-                    self.send_json({"error": "Escolha Google Calendar ou Outlook."}, 400)
-                    return
-                with LOCK:
-                    vault = load_vault(username, key)
-                    vault.setdefault("calendar", {}).pop(provider, None)
-                    save_vault(username, key, vault)
-                self.send_json({"ok": True})
-                return
             if self.path == "/api/calendar/prepare":
-                provider = str(data.get("provider", ""))
                 message = str(data.get("message", "")).strip()
-                if provider not in ("google", "microsoft") or not message:
-                    self.send_json({"error": "Informe a agenda e o que deseja marcar."}, 400)
+                if not message:
+                    self.send_json({"error": "Descreva o compromisso que deseja marcar."}, 400)
                     return
                 with LOCK:
                     vault = load_vault(username, key)
-                    if not vault.get("calendar", {}).get(provider, {}).get("refresh_token"):
-                        self.send_json({"error": "Conecte a agenda escolhida antes de preparar um compromisso."}, 400)
-                        return
                     model = vault.get("settings", {}).get("model", "qwen2.5:1.5b")
                 try:
                     self.send_json(prepare_calendar_event(message, model))
@@ -811,32 +799,59 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": str(exc)}, 400)
                 return
             if self.path == "/api/calendar/event/save":
-                provider = str(data.get("provider", ""))
                 action = str(data.get("action", "create"))
-                if provider not in ("google", "microsoft") or action not in ("create", "update"):
+                if action not in ("create", "update", "delete"):
                     self.send_json({"error": "Dados de agenda inválidos."}, 400)
                     return
                 if data.get("confirmed") is not True:
                     self.send_json({"error": "Confirme a gravação antes de salvar o compromisso."}, 400)
                     return
-                event_id = str(data.get("event_id", "")) if action == "update" else ""
-                if action == "update" and not event_id:
+                event_id = str(data.get("event_id", "")) if action in ("update", "delete") else ""
+                if action in ("update", "delete") and not event_id:
                     self.send_json({"error": "Selecione um compromisso existente para editar."}, 400)
                     return
                 with LOCK:
                     vault = load_vault(username, key)
-                    token_data = vault.get("calendar", {}).get(provider)
-                if not token_data:
-                    self.send_json({"error": "Conecte essa agenda antes de salvar compromissos."}, 400)
-                    return
+                    events = vault.setdefault("calendar_events", [])
+                    existing_index = next((index for index, event in enumerate(events) if event.get("id") == event_id), None)
+                    if action in ("update", "delete") and existing_index is None:
+                        self.send_json({"error": "Esse compromisso não foi encontrado na sua agenda."}, 404)
+                        return
+                    if action == "delete":
+                        events.pop(existing_index)
+                        save_vault(username, key, vault)
+                        self.send_json({"ok": True, "deleted": True})
+                        return
                 try:
-                    saved, updated_token = save_event(provider, token_data, data.get("event", {}), event_id)
-                    if updated_token != token_data:
-                        self.store_calendar_token(username, key, provider, updated_token)
-                    self.send_json({"ok": True, "id": saved.get("id", event_id), "title": saved.get("summary", saved.get("subject", ""))})
-                except CalendarError as exc:
-                    self.clear_calendar_token_if_revoked(username, key, provider, exc)
-                    self.send_json({"error": calendar_error_message(exc)}, 502)
+                    payload = data.get("event", {})
+                    if not isinstance(payload, dict):
+                        raise ValueError("Os dados do compromisso são inválidos.")
+                    title = str(payload.get("title", "")).strip()[:300]
+                    start = str(payload.get("start", ""))
+                    end = str(payload.get("end", ""))
+                    description = str(payload.get("description", ""))[:20000]
+                    start_dt, end_dt = datetime.fromisoformat(start), datetime.fromisoformat(end)
+                    if not title:
+                        raise ValueError("Informe um título para o compromisso.")
+                    if start_dt.tzinfo or end_dt.tzinfo or end_dt <= start_dt:
+                        raise ValueError("Confira os horários: o término precisa ser depois do início.")
+                    saved = {"id": event_id or secrets.token_urlsafe(12), "title": title,
+                             "start": start_dt.isoformat(timespec="minutes"), "end": end_dt.isoformat(timespec="minutes"),
+                             "description": description}
+                    with LOCK:
+                        vault = load_vault(username, key)
+                        events = vault.setdefault("calendar_events", [])
+                        if action == "update":
+                            index = next((i for i, event in enumerate(events) if event.get("id") == event_id), None)
+                            if index is None:
+                                self.send_json({"error": "Esse compromisso não foi encontrado na sua agenda."}, 404)
+                                return
+                            events[index] = saved
+                        else:
+                            events.append(saved)
+                        events.sort(key=lambda event: event.get("start", ""))
+                        save_vault(username, key, vault)
+                    self.send_json({"ok": True, "id": saved["id"], "title": saved["title"]})
                 except (ValueError, TypeError) as exc:
                     self.send_json({"error": str(exc)}, 400)
                 return
@@ -922,30 +937,20 @@ class Handler(BaseHTTPRequestHandler):
                 model_message = message
                 calendar_prompt_context = ""
                 if calendar_context_request:
-                    calendar_provider = ""
                     try:
                         if not isinstance(calendar_context_request, dict):
                             raise ValueError("A agenda anexada não é válida.")
-                        calendar_provider = str(calendar_context_request.get("provider", ""))
-                        if calendar_provider not in ("google", "microsoft"):
-                            raise ValueError("Escolha uma agenda válida.")
                         calendar_from = date.fromisoformat(str(calendar_context_request.get("from", "")))
                         calendar_to = date.fromisoformat(str(calendar_context_request.get("to", "")))
-                        if calendar_to < calendar_from or (calendar_to - calendar_from).days > 60:
-                            raise ValueError("O período da agenda precisa ter até 60 dias.")
-                        calendar_token = vault.get("calendar", {}).get(calendar_provider)
-                        if not calendar_token:
-                            raise ValueError("Conecte a agenda antes de compartilhá-la com a AURA.")
-                        agenda_events, updated_token = list_events(calendar_provider, calendar_token, calendar_from.isoformat(), calendar_to.isoformat())
-                        if updated_token != calendar_token:
-                            vault.setdefault("calendar", {})[calendar_provider] = updated_token
-                        agenda_payload = [{"title": e["title"], "start": e["start"], "end": e["end"], "all_day": e["all_day"],
-                                           "location": e["location"], "description": e["description"][:500]} for e in agenda_events]
+                        if calendar_to < calendar_from or (calendar_to - calendar_from).days > 62:
+                            raise ValueError("O período da agenda precisa ter até 62 dias.")
+                        agenda_payload = [{"title": e["title"], "start": e["start"], "end": e["end"],
+                                           "description": e.get("description", "")[:500]}
+                                          for e in vault.get("calendar_events", [])
+                                          if calendar_from <= date.fromisoformat(e.get("start", "")[:10]) <= calendar_to]
                         calendar_prompt_context = json.dumps(agenda_payload, ensure_ascii=False)
-                    except (CalendarError, ValueError, TypeError) as exc:
-                        if calendar_provider in ("google", "microsoft"):
-                            self.clear_calendar_token_if_revoked(username, key, calendar_provider, exc)
-                        self.send_json({"error": calendar_error_message(exc)}, 400)
+                    except (ValueError, TypeError) as exc:
+                        self.send_json({"error": str(exc)}, 400)
                         return
                 file_context_path = str(data.get("file_context_path", "")).strip()
                 if file_context_path:
